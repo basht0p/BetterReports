@@ -14,8 +14,8 @@ Install the archive with the Dashboards plugin CLI and restart. Install the same
 
 Each release publishes images based on the official 3.10.0 images, with the plugins already installed (linux/amd64 and linux/arm64):
 
-- `ghcr.io/basht0p/betterreports-opensearch:3.10.0`: OpenSearch with the BetterReports companion.
-- `ghcr.io/basht0p/betterreports-dashboards:3.10.0`: OpenSearch Dashboards with the BetterReports plugin.
+- `ghcr.io/basht0p/betterreports-opensearch:3.10.0.1`: OpenSearch with the BetterReports companion.
+- `ghcr.io/basht0p/betterreports-dashboards:3.10.0.1`: OpenSearch Dashboards with the BetterReports plugin.
 
 Use them as drop-in replacements for `opensearchproject/opensearch:3.10.0` and `opensearchproject/opensearch-dashboards:3.10.0`. They contain no configuration or credentials, so everything else on this page still applies: mount `opensearch_dashboards.yml` with the `better_reports` settings below, set the worker password environment variable, and configure Security roles and Notifications. The images are built from `docker/` by the release workflow, which pins the official base images by digest.
 
@@ -53,7 +53,7 @@ The Dashboards internal storage identity is its configured internal OpenSearch u
 
 ## Companion installation and indefinite authorization
 
-Install `build/betterreports-opensearch-3.10.0.zip` on every OpenSearch node using `bin/opensearch-plugin install file:///absolute/path/betterreports-opensearch-3.10.0.zip`, then perform your normal rolling restart. This companion depends on the exact 3.10.0 Security and Notifications plugins. Enable `plugins.security.system_indices.enabled: true` in OpenSearch configuration. The companion registers its grant index as a protected system index. The resource-sharing experimental feature is not required.
+Install `build/betterreports-opensearch-3.10.0.1.zip` on every OpenSearch node using `bin/opensearch-plugin install file:///absolute/path/betterreports-opensearch-3.10.0.1.zip`, then perform your normal rolling restart. This companion depends on the exact 3.10.0 Security and Notifications plugins. Enable `plugins.security.system_indices.enabled: true` in OpenSearch configuration. The companion registers its grant index as a protected system index. The resource-sharing experimental feature is not required.
 
 Create the roles in `companion/roles.json` with the Security role API or your configuration management. Map `betterreports_user` to your SAML backend group. Map `betterreports_tenant_manager` only to intended tenant managers; they also need existing tenant access. Map `betterreports_worker` only to the machine identity `betterreports_runner` and inject its password through `BETTER_REPORTS_WORKER_PASSWORD`. No report-owner usernames are needed in OpenSearch configuration.
 
@@ -200,10 +200,20 @@ With the container images, change the tag from `3.9.0` to `3.9.0.1`. Roles, conf
 BetterReports 3.10.0 supports only OpenSearch and OpenSearch Dashboards 3.10.0. See the [release notes](releases/3.10.0.md). Upgrade the platform by following the official OpenSearch upgrade procedure, and replace both BetterReports plugins in the same maintenance window:
 
 1. Remove the 3.9.0.x companion from every OpenSearch node (`bin/opensearch-plugin remove betterreports`). OpenSearch does not start with a plugin built for a different version.
-2. Upgrade OpenSearch, then install `betterreports-opensearch-3.10.0.zip` on every node before restarting it.
-3. Remove the 3.9.0.x Dashboards plugin (`bin/opensearch-dashboards-plugin remove betterReports`), upgrade Dashboards, then install `betterReports-3.10.0.zip` on every instance.
+2. Upgrade OpenSearch, then install `betterreports-opensearch-3.10.0.1.zip` on every node before restarting it.
+3. Remove the 3.9.0.x Dashboards plugin (`bin/opensearch-dashboards-plugin remove betterReports`), upgrade Dashboards, then install `betterReports-3.10.0.1.zip` on every instance.
 4. Restart, then hard-refresh the browser.
 
 With the container images, change both tags to `3.10.0`. Roles, configuration keys, report definitions, schedules, run history, PDFs, and grants keep their existing formats; do not reauthorize. As with every platform upgrade, Dashboards creates each user's 3.10.0 Advanced Settings object from the previous one the first time the user opens Dashboards. Preview a report to confirm the date and number formats.
 
 Dashboards 3.10.0 bundles Node.js 22.23.4, which does not include the Node.js security release of 2026-11-11 (fixed in 22.23.5). One of those issues, CVE-2026-123864, affects the HTTPS server. Until OpenSearch ships a Dashboards build with a newer Node.js, terminate TLS at a reverse proxy or load balancer in front of Dashboards instead of using `server.ssl.enabled`.
+
+## Upgrading to 3.10.0.1
+
+3.10.0.1 adds the saved search **Include @timestamp** option for OpenSearch and OpenSearch Dashboards 3.10.0. See the [release notes](releases/3.10.0.1.md). The Dashboards plugin carries the change. The companion's code is unchanged, but replace both so their versions match:
+
+1. On every OpenSearch node, run `bin/opensearch-plugin remove betterreports`, install `betterreports-opensearch-3.10.0.1.zip`, and restart the node as part of a rolling restart.
+2. On every Dashboards instance, run `bin/opensearch-dashboards-plugin remove betterReports`, install `betterReports-3.10.0.1.zip`, and restart it.
+3. Hard-refresh open browser sessions.
+
+From 3.9.0.x, follow [Upgrading to 3.10.0](#upgrading-to-3100) with the 3.10.0.1 ZIPs instead. With the container images, change the tag to `3.10.0.1`. Roles, configuration, reports, schedules, run history, PDFs, and grants are unchanged, and existing authorizations stay valid. A report needs to be authorized again only after you turn on the option for one of its saved searches and save it.
