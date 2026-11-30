@@ -36,7 +36,7 @@ test('saved searches are discoverable and import as 1,000-row document tables', 
   assert.equal(imported.error, undefined);
   const source = imported.source!;
   assert.equal(source.type, 'search'); assert.equal(source.title, 'Recent errors');
-  assert.deepEqual(source.vis, { type: 'search', params: { columns: ['host.name', 'message'], sort: [['bytes', 'asc']], rowLimit: 1000 }, aggs: [] });
+  assert.deepEqual(source.vis, { type: 'search', params: { columns: ['host.name', 'message'], sort: [['bytes', 'asc']], rowLimit: 1000, includeTimestamp: true }, aggs: [] });
   assert.deepEqual(source.queries, [{ language: 'kuery', query: 'level: error' }]);
   assert.equal(source.filters[0].meta.index, 'logs');
   assert.deepEqual(source.refs.map(r => r.type), ['search', 'index-pattern']);
@@ -49,11 +49,50 @@ test('dashboard saved-search panels import with dashboard queries and column and
   const { service } = savedObjects();
   const [panel] = await service.import('dashboard', 'd');
   assert.equal(panel.error, undefined);
-  assert.deepEqual(panel.source!.vis.params, { columns: ['_id', 'tags'], sort: [['@timestamp', 'asc']], rowLimit: 1000 });
+  assert.deepEqual(panel.source!.vis.params, { columns: ['_id', 'tags'], sort: [['@timestamp', 'asc']], rowLimit: 1000, includeTimestamp: true });
   assert.deepEqual(panel.source!.queries.map(q => q.query), ['level: error', 'region: east']);
   assert.equal(panel.source!.panelId, 'p1');
   const { service: whole } = savedObjects({ 'search:s': { id: 's', type: 'search', attributes: { title: 'All', columns: ['_source'], kibanaSavedObjectMeta: { searchSourceJSON: JSON.stringify({ index: 'logs' }) } }, references: [] } });
-  assert.deepEqual((await whole.import('search', 's'))[0].source!.vis.params, { columns: ['_source'], sort: [], rowLimit: 1000 });
+  assert.deepEqual((await whole.import('search', 's'))[0].source!.vis.params, { columns: ['_source'], sort: [], rowLimit: 1000, includeTimestamp: true });
+  // Index patterns without @timestamp import with the option off rather than failing validation.
+  const noTimestamp = { ...indexPattern.attributes, fields: JSON.stringify(fields.filter(field => field.name !== '@timestamp')) };
+  const { service: plain } = savedObjects({ 'index-pattern:logs': { id: 'logs', type: 'index-pattern', attributes: noTimestamp, references: [] } });
+  const [unstamped] = await plain.import('search', 's');
+  assert.equal(unstamped.error, undefined); assert.equal(unstamped.source!.vis.params.includeTimestamp, false);
+});
+
+test('saved search tables lead with @timestamp unless it is unchecked, and older reports keep their columns', () => {
+  const query = { match_all: {} };
+  const stamped = structuredClone(search); stamped.vis.params = { columns: ['host.name', 'message'], sort: [], rowLimit: 10, includeTimestamp: true };
+  validateSnapshot(stamped);
+  assert.deepEqual(searchRequestBody(stamped, query, '1s')._source, { includes: ['@timestamp', 'host.name', 'message'] });
+  const hits = [{ _source: { '@timestamp': '2026-11-30T12:00:00Z', host: { name: 'web-1' }, message: 'hi' } }];
+  const table = searchTable(stamped, hits, (_, value) => String(value));
+  assert.deepEqual(table.columns, ['@timestamp', 'host.name', 'message']);
+  assert.deepEqual(table.rows[0].map(cell => cell.text), ['2026-11-30T12:00:00Z', 'web-1', 'hi']);
+  // Unchecked, and stored reports that predate the option, show only the saved search's columns.
+  for (const params of [{ ...stamped.vis.params, includeTimestamp: false }, { columns: ['host.name', 'message'], sort: [], rowLimit: 10 }]) {
+    const plain = structuredClone(search); plain.vis.params = params;
+    validateSnapshot(plain);
+    assert.deepEqual(searchTable(plain, hits, (_, value) => String(value)).columns, ['host.name', 'message']);
+    assert.deepEqual(searchRequestBody(plain, query, '1s')._source, { includes: ['host.name', 'message'] });
+  }
+  // A saved search that already shows @timestamp keeps its position and does not repeat it.
+  const already = structuredClone(search); already.vis.params = { ...search.vis.params, columns: ['host.name', '@timestamp'], includeTimestamp: true };
+  assert.deepEqual(searchTable(already, hits, (_, value) => String(value)).columns, ['host.name', '@timestamp']);
+  // Whole documents get a separate @timestamp column, and the document text does not repeat it.
+  const whole = structuredClone(search); whole.vis.params = { columns: ['_source'], sort: [], rowLimit: 10, includeTimestamp: true };
+  validateSnapshot(whole);
+  assert.equal(searchRequestBody(whole, query, '1s')._source, true);
+  assert.deepEqual(searchTable(whole, hits, (_, value) => String(value)), { columns: ['@timestamp', 'Document'], rows: [[{ text: '2026-11-30T12:00:00Z', value: '2026-11-30T12:00:00Z' }, { text: 'host.name: web-1; message: hi', value: null }]] });
+  // The added column counts toward the 20-column limit (the companion accepts at most 20 fields).
+  const wide = structuredClone(search); wide.vis.params = { columns: Array.from({ length: 20 }, (_, i) => `f${i}`), sort: [], rowLimit: 10, includeTimestamp: true };
+  wide.indexPattern.attributes.fields = JSON.stringify([...fields, ...wide.vis.params.columns.map((name: string) => ({ name, type: 'string' }))]);
+  assert.throws(() => validateSnapshot(wide), /20 columns/);
+  wide.vis.params.includeTimestamp = false; validateSnapshot(wide);
+  const missing = structuredClone(stamped); missing.indexPattern.attributes.fields = JSON.stringify(fields.filter(field => field.name !== '@timestamp'));
+  assert.throws(() => validateSnapshot(missing), /no @timestamp field/);
+  assert.throws(() => validateSnapshot({ ...stamped, vis: { ...stamped.vis, params: { ...stamped.vis.params, includeTimestamp: 'yes' } } }), /@timestamp option is invalid/);
 });
 
 test('saved search validation enforces the row limit, columns, sorting, and full-width layout', () => {
