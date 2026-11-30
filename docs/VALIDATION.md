@@ -89,3 +89,9 @@ Fixture fixes in this release:
 The 3.9.0.1 release passed 54 unit tests and TypeScript checks, and `npm audit` reports no known vulnerabilities for the lockfile. A new unit test sends 200,000-element arrays to the report schema and requires at most a handful of validation issues. Both plugin ZIPs were built, and both release Dockerfiles installed them on the official 3.9.0 images, where the plugins report version 3.9.0.1. The Dashboards ZIP written by the new packager was extracted and compared with the staged build directory; the contents were identical.
 
 `npm run test:integration` passed against the official `opensearchproject/opensearch:3.9.0` and `opensearchproject/opensearch-dashboards:3.9.0` images. A live 2.4 MB report body with 150,000 sections returned HTTP 400 with a single `sections` issue in under half a second. The companion, SAML, two-instance, FLS, load, and Notifications suites were not repeated; the companion's code is unchanged and the Dashboards change is limited to the validation library.
+
+## 3.9.0.2 feature backport validation
+
+The 3.9.0.2 release passed 55 unit tests and TypeScript checks, and the Dashboards plugin ZIP was built. A new unit test covers the **Include @timestamp** option: the added first column and `_source` field, unchecked and pre-existing reports keeping their columns, no duplicate when the saved search already shows `@timestamp`, the separate column for whole documents, the 20-column limit, and index patterns without `@timestamp`. The release workflow's `latest` check was run against the repository's tags: 3.9.0.2 resolves to not-latest (3.10.0 is newer), and 3.10.0 and 3.10.0.1 resolve to latest.
+
+Not run for this release: `npm run test:integration` and the other live-cluster suites, the companion build (its code is unchanged apart from the version), the release Dockerfiles, and a visual check of the builder checkbox.

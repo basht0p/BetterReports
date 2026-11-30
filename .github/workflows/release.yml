@@ -31,6 +31,12 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then echo "Tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1; fi
           if [ "$GITHUB_REF_TYPE" != tag ] && [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then echo "Run releases from the default branch"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Only the highest version moves :latest and the GitHub "Latest" badge, so a backport
+          # release (for example 3.9.0.2 after 3.10.0) cannot replace a newer release.
+          tags=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/v##')
+          newest=$(printf '%s\n%s\n' "$tags" "$version" | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -1)
+          if [ "$newest" = "$version" ]; then latest=true; else latest=false; echo "::notice::$version is older than $newest; not tagging latest"; fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/betterreports" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm run typecheck
@@ -53,7 +59,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.version.outputs.image_prefix }}-opensearch:${{ steps.version.outputs.version }}
-            ${{ steps.version.outputs.image_prefix }}-opensearch:latest
+            ${{ steps.version.outputs.latest == 'true' && format('{0}-opensearch:latest', steps.version.outputs.image_prefix) || '' }}
           labels: |
             org.opencontainers.image.title=BetterReports OpenSearch
             org.opencontainers.image.description=OpenSearch with the BetterReports companion plugin ${{ steps.version.outputs.version }}
@@ -70,7 +76,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.version.outputs.image_prefix }}-dashboards:${{ steps.version.outputs.version }}
-            ${{ steps.version.outputs.image_prefix }}-dashboards:latest
+            ${{ steps.version.outputs.latest == 'true' && format('{0}-dashboards:latest', steps.version.outputs.image_prefix) || '' }}
           labels: |
             org.opencontainers.image.title=BetterReports OpenSearch Dashboards
             org.opencontainers.image.description=OpenSearch Dashboards with the BetterReports plugin ${{ steps.version.outputs.version }}
@@ -83,10 +89,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           PREFIX: ${{ steps.version.outputs.image_prefix }}
+          LATEST: ${{ steps.version.outputs.latest }}
         run: |
           notes=$(mktemp)
           cat "docs/releases/$VERSION.md" > "$notes"
           printf '\n## Container images\n\n```\n%s-opensearch:%s\n%s-dashboards:%s\n```\n' "$PREFIX" "$VERSION" "$PREFIX" "$VERSION" >> "$notes"
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "BetterReports $VERSION" --notes-file "$notes" \
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "BetterReports $VERSION" --notes-file "$notes" --latest="$LATEST" \
             "build/betterReports-$VERSION.zip" "build/betterReports-$VERSION.zip.sha256" \
             "build/betterreports-opensearch-$VERSION.zip" "build/betterreports-opensearch-$VERSION.zip.sha256"
