@@ -11,6 +11,15 @@ export const SEARCH_COLUMN_LIMIT = 20;
 export const SEARCH_SORT_LIMIT = 5;
 // Document metadata Discover can show as columns. They are read from the hit, not _source.
 export const searchMetaFields = new Set(['_id', '_index', '_score']);
+// Saved-search tables lead with this field unless the report author unchecks it.
+export const SEARCH_TIMESTAMP_FIELD = '@timestamp';
+// The columns a saved-search table shows: the saved search's own, led by @timestamp when it is
+// included and the saved search does not already show it. Reports saved before the option
+// existed have no includeTimestamp and keep their original columns.
+export function searchTableColumns(params: { columns: string[]; includeTimestamp?: boolean }): string[] {
+  return params.includeTimestamp && !params.columns.includes(SEARCH_TIMESTAMP_FIELD) ? [SEARCH_TIMESTAMP_FIELD, ...params.columns] : params.columns;
+}
+const searchableField = (fields: any[], name: string) => fields.some((field: any) => field.name === name && !field.scripted);
 const supportedTypes = new Set(['line', 'area', 'histogram', 'horizontal_bar', 'vertical_bar', 'pie', 'metric', 'table', 'gauge', 'goal', 'heatmap', 'tagcloud', 'tile_map', 'region_map']);
 const metrics = new Set(['count', 'sum', 'avg', 'min', 'max', 'cardinality', 'percentiles']);
 const buckets = new Set(['terms', 'date_histogram', 'histogram', 'range', 'filters', 'geohash_grid']);
@@ -55,17 +64,19 @@ function validateIndexPattern(source: Snapshot) {
 }
 function validateSearchSnapshot(source: Snapshot) {
   if (source.vis.type !== 'search' || source.vis.aggs.length) throw new ReportError('INVALID_SOURCE', `${source.title}: saved searches cannot contain aggregations.`);
-  const { columns, sort, rowLimit, ...rest } = source.vis.params;
+  const { columns, sort, rowLimit, includeTimestamp, ...rest } = source.vis.params;
   if (Object.keys(rest).length) throw new ReportError('UNSUPPORTED_CONFIGURATION', `${source.title}: unsupported saved search options ${Object.keys(rest).join(', ')}.`);
   if (!Number.isInteger(rowLimit) || rowLimit < 1 || rowLimit > SEARCH_ROW_LIMIT) throw new ReportError('QUERY_LIMIT', `${source.title}: saved search tables are limited to ${SEARCH_ROW_LIMIT.toLocaleString('en-US')} rows.`);
+  if (includeTimestamp !== undefined && typeof includeTimestamp !== 'boolean') throw new ReportError('INVALID_SOURCE', `${source.title}: the @timestamp option is invalid.`);
   const names = searchColumns(columns), order = searchSort(sort);
   if (JSON.stringify(names) !== JSON.stringify(columns) || JSON.stringify(order) !== JSON.stringify(sort)) throw new ReportError('INVALID_SOURCE', `${source.title}: the saved search columns or sort order are invalid.`);
-  if (names.length > SEARCH_COLUMN_LIMIT) throw new ReportError('LAYOUT_LIMIT', `${source.title}: saved search tables are limited to ${SEARCH_COLUMN_LIMIT} columns on a Letter page.`);
+  if (searchTableColumns({ columns: names, includeTimestamp }).length > SEARCH_COLUMN_LIMIT) throw new ReportError('LAYOUT_LIMIT', `${source.title}: saved search tables are limited to ${SEARCH_COLUMN_LIMIT} columns on a Letter page.`);
   if (new Set(names).size !== names.length) throw new ReportError('INVALID_SOURCE', `${source.title}: saved search columns must be unique.`);
   if (names.includes('_source') && names.length > 1) throw new ReportError('UNSUPPORTED_CONFIGURATION', `${source.title}: the whole-document column cannot be combined with field columns.`);
   if (order.length > SEARCH_SORT_LIMIT) throw new ReportError('UNSUPPORTED_CONFIGURATION', `${source.title}: saved searches can sort by at most ${SEARCH_SORT_LIMIT} fields.`);
   const fields: any[] = parseJson(source.indexPattern.attributes.fields, []);
   const field = (name: string) => fields.find((f: any) => f.name === name);
+  if (includeTimestamp && !searchableField(fields, SEARCH_TIMESTAMP_FIELD)) throw new ReportError('UNSUPPORTED_CONFIGURATION', `${source.title}: the index pattern has no ${SEARCH_TIMESTAMP_FIELD} field. Uncheck "Include @timestamp".`);
   for (const name of names) {
     if (name === '_source' || searchMetaFields.has(name)) continue;
     if (!field(name) || field(name).scripted) throw new ReportError('UNSUPPORTED_CONFIGURATION', `${source.title}: column ${name} is missing or scripted.`);
@@ -201,6 +212,8 @@ export class SourceService {
         if (!indexId) throw new ReportError('INVALID_SOURCE', isSearch ? 'The saved search has no local index pattern.' : 'The visualization has no local index pattern.');
         const index = await this.saved.get('index-pattern', indexId); collected.push(index);
         if (index.references?.some(r => r.type === 'data-source')) throw new ReportError('UNSUPPORTED_CONFIGURATION', 'Remote data sources are not supported.');
+        // New saved-search sources include @timestamp by default when the index pattern has it.
+        if (isSearch) vis!.params.includeTimestamp = searchableField(parseJson(index.attributes.fields, []), SEARCH_TIMESTAMP_FIELD);
         const source: Snapshot = { key: randomUUID(), title: overrides.title ?? visual.attributes.title, type: vis!.type as Snapshot['type'], vis: vis!, refs: collected.map(ref), importRef: ref(root), panelId: type === 'dashboard' ? panelId : undefined, indexPattern: { id: indexId, attributes: index.attributes }, queries, filters };
         validateSnapshot(source); results.push({ source, title: source.title, panelId });
       } catch (e: any) { results.push({ title: panel.title ?? panelId, panelId, error: { code: e instanceof ReportError ? e.code : 'SOURCE_UNAVAILABLE', message: e instanceof ReportError ? e.message : 'Source is missing or inaccessible.' } }); }
