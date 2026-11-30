@@ -1,5 +1,5 @@
 import { Cell, Identity, Limits, PanelData, Report, ReportError, Run, SEARCH_ROW_LIMIT, Snapshot } from '../common/model';
-import { parseJson, searchMetaFields, SourceService } from './sources';
+import { parseJson, searchMetaFields, searchTableColumns, SourceService } from './sources';
 import { GrantClient, grantFingerprint } from './grants';
 import { resolveRange } from './time';
 import { assertStoredScope } from './scope';
@@ -40,7 +40,8 @@ export function searchSourcePath(source: Snapshot, name: string): string {
 }
 // The approved hits query for a saved search. The companion re-validates its shape and size.
 export function searchRequestBody(source: Snapshot, query: unknown, timeout: string) {
-  const { columns, sort, rowLimit } = source.vis.params as { columns: string[]; sort: Array<[string, 'asc' | 'desc']>; rowLimit: number };
+  const { sort, rowLimit } = source.vis.params as { sort: Array<[string, 'asc' | 'desc']>; rowLimit: number };
+  const columns = searchTableColumns(source.vis.params as { columns: string[]; includeTimestamp?: boolean });
   const timeField = source.indexPattern.attributes.timeFieldName;
   const order = sort.length ? sort : typeof timeField === 'string' && timeField ? [[timeField, 'desc'] as [string, 'asc' | 'desc']] : [];
   const paths = [...new Set(columns.filter(column => column !== '_source' && !searchMetaFields.has(column)).map(column => searchSourcePath(source, column)))];
@@ -77,7 +78,8 @@ function flattenSource(value: any, prefix: string, out: Array<[string, any]>) {
 }
 // Converts saved-search hits into table cells using the index pattern's field formatters.
 export function searchTable(source: Snapshot, hits: any[], format: (field: string, value: unknown) => string): Pick<PanelData, 'columns' | 'rows'> {
-  const columns: string[] = source.vis.params.columns;
+  const columns = searchTableColumns(source.vis.params as { columns: string[]; includeTimestamp?: boolean });
+  const whole = columns.includes('_source');
   const render = (field: string, value: any): string => {
     if (value === null || value === undefined) return '-';
     if (Array.isArray(value)) return value.length ? value.map(item => render(field, item)).join(', ') : '-';
@@ -86,13 +88,16 @@ export function searchTable(source: Snapshot, hits: any[], format: (field: strin
   };
   const cell = (field: string, value: any, limit = SEARCH_CELL_TEXT_LIMIT): Cell => ({ text: truncate(render(field, value), limit), value: typeof value === 'number' || typeof value === 'string' ? value : null });
   const rows = hits.slice(0, SEARCH_ROW_LIMIT).map(hit => {
-    if (columns.includes('_source')) {
-      const text = flattenSource(hit._source, '', []).map(([field, value]) => `${field}: ${render(field, value)}`).join('; ');
-      return [{ text: truncate(text || '-', SEARCH_CELL_TEXT_LIMIT * 2), value: null }];
+    const value = (column: string) => cell(column, searchMetaFields.has(column) ? hit[column] : sourceValue(hit._source, searchSourcePath(source, column)));
+    if (whole) {
+      // A separate @timestamp column is not repeated inside the document text.
+      const shown = columns.filter(column => column !== '_source');
+      const text = flattenSource(hit._source, '', []).filter(([field]) => !shown.includes(field)).map(([field, value]) => `${field}: ${render(field, value)}`).join('; ');
+      return [...shown.map(value), { text: truncate(text || '-', SEARCH_CELL_TEXT_LIMIT * 2), value: null }];
     }
-    return columns.map(column => cell(column, searchMetaFields.has(column) ? hit[column] : sourceValue(hit._source, searchSourcePath(source, column))));
+    return columns.map(value);
   });
-  return { columns: columns.includes('_source') ? ['Document'] : columns, rows };
+  return { columns: columns.map(column => column === '_source' ? 'Document' : column), rows };
 }
 function queryError(error: any) {
   if (error instanceof ReportError) return error;
